@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
 
@@ -20,7 +21,8 @@ sealed class TrayContext : ApplicationContext
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     const string RunName = "ClaudeUsageBar";
     static readonly TimeSpan Interval = TimeSpan.FromMinutes(5), ManualGap = TimeSpan.FromSeconds(30),
-        AfterCredentialChange = TimeSpan.FromSeconds(3);
+        AfterCredentialChange = TimeSpan.FromSeconds(3), ClaudeCodeGap = TimeSpan.FromHours(1),
+        ClaudeCodeTimeout = TimeSpan.FromSeconds(30);
 
     readonly IUsageSource source;
     readonly AppState state = AppState.Load();
@@ -30,7 +32,8 @@ sealed class TrayContext : ApplicationContext
     readonly FileSystemWatcher? watcher;
     DateTimeOffset nextDue = DateTimeOffset.MinValue, lastTry = DateTimeOffset.MinValue,
         blockedUntil = DateTimeOffset.MinValue;
-    bool busy, failed;
+    bool busy, failed, claudeCodeRunning;
+    DateTimeOffset lastClaudeCode = DateTimeOffset.MinValue;
 
     public TrayContext(IUsageSource source)
     {
@@ -39,6 +42,12 @@ sealed class TrayContext : ApplicationContext
 
         var startup = new ToolStripMenuItem("Windows起動時に開始");
         startup.Click += (_, _) => SetStartup(!IsStartup());
+        var viaClaudeCode = new ToolStripMenuItem("期限切れ時に Claude Code で更新");
+        viaClaudeCode.Click += (_, _) =>
+        {
+            state.RefreshViaClaudeCode = !state.RefreshViaClaudeCode;
+            state.Save();
+        };
         var menu = new ContextMenuStrip();
         menu.Items.Add("表示/非表示", null, (_, _) => Toggle());
         menu.Items.Add("タスクバーに配置", null, (_, _) =>
@@ -63,12 +72,14 @@ sealed class TrayContext : ApplicationContext
         }
         menu.Items.Add(colors);
         menu.Items.Add("今すぐ更新", null, async (_, _) => await RefreshAsync());
+        menu.Items.Add(viaClaudeCode);
         menu.Items.Add(startup);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("終了", null, (_, _) => ExitThread());
         menu.Opening += (_, _) =>
         {
             startup.Checked = IsStartup();
+            viaClaudeCode.Checked = state.RefreshViaClaudeCode;
             foreach (ToolStripMenuItem item in colors.DropDownItems)
                 item.Checked = item.Text == Theme.Find(state.Theme).Name;
         };
@@ -148,9 +159,70 @@ sealed class TrayContext : ApplicationContext
             var reason = known?.Message ?? "内部エラー";
             if (reason == "トークン期限切れ") reason += "（Claude Code を起動すると直ります）";
             widget.SetStatus(true, reason);
+            if (known?.TokenExpired == true) RefreshViaClaudeCode();
             UpdateTray(true);
         }
         finally { busy = false; }
+    }
+
+    // 設定でオンのときだけ、Claude Code 自身にトークンを更新させる（このアプリはトークンを更新しない）。
+    // 認証ファイルが書き換われば、WatchCredentials の見張りで取り直す。
+    void RefreshViaClaudeCode()
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (!state.RefreshViaClaudeCode || claudeCodeRunning || now - lastClaudeCode < ClaudeCodeGap) return;
+        var exe = FindClaudeCode();
+        if (exe is null) return;
+        lastClaudeCode = now;
+        claudeCodeRunning = true;
+        Task.Run(() =>
+        {
+            try
+            {
+                var info = new ProcessStartInfo(exe)
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardInput = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    WorkingDirectory = Path.GetDirectoryName(exe)!
+                };
+                info.ArgumentList.Add("auth");
+                info.ArgumentList.Add("status");
+                using var p = Process.Start(info);
+                if (p is null) return;
+                p.StandardInput.Close();
+                // 出力（アカウント情報を含みうる）は読まずに捨てる。
+                p.OutputDataReceived += (_, _) => { };
+                p.ErrorDataReceived += (_, _) => { };
+                p.BeginOutputReadLine();
+                p.BeginErrorReadLine();
+                if (!p.WaitForExit(ClaudeCodeTimeout)) p.Kill(true);
+            }
+            catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException
+                                          or IOException or NotSupportedException) { }
+            finally { claudeCodeRunning = false; }
+        });
+    }
+
+    /// <summary>PATH と既定のインストール先から、絶対パスの claude.exe を探す。</summary>
+    static string? FindClaudeCode()
+    {
+        var dirs = (Environment.GetEnvironmentVariable("PATH") ?? "")
+            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Append(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "bin"));
+        foreach (var dir in dirs)
+        {
+            try
+            {
+                if (!Path.IsPathFullyQualified(dir)) continue;
+                var path = Path.Combine(dir, "claude.exe");
+                if (File.Exists(path)) return path;
+            }
+            catch (ArgumentException) { }
+        }
+        return null;
     }
 
     void Toggle()

@@ -12,6 +12,7 @@ public sealed class AppState
     public int? Y { get; set; }
     public bool Visible { get; set; } = true;
     public string? Theme { get; set; }
+    public bool RefreshViaClaudeCode { get; set; }
     public UsageSnapshot? Last { get; set; }
 
     public static AppState Load()

@@ -11,6 +11,9 @@ public sealed record UsageSnapshot(UsageWindow FiveHour, UsageWindow SevenDay, D
 public sealed class UsageException(string reason, TimeSpan? retryAfter = null) : Exception(reason)
 {
     public TimeSpan? RetryAfter { get; } = retryAfter;
+
+    /// <summary>認証ファイルの期限切れで、通信せずに失敗した。</summary>
+    public bool TokenExpired { get; init; }
 }
 
 public interface IUsageSource
@@ -81,7 +84,7 @@ public sealed class OAuthUsageSource : IUsageSource
             using var doc = JsonDocument.Parse(stream);
             var oauth = doc.RootElement.GetProperty("claudeAiOauth");
             var expires = DateTimeOffset.FromUnixTimeMilliseconds(oauth.GetProperty("expiresAt").GetInt64());
-            if (expires <= DateTimeOffset.UtcNow) throw new UsageException("トークン期限切れ");
+            if (expires <= DateTimeOffset.UtcNow) throw new UsageException("トークン期限切れ") { TokenExpired = true };
             var token = oauth.GetProperty("accessToken").GetString();
             if (string.IsNullOrWhiteSpace(token) || token.Any(c => c < '!' || c > '~'))
                 throw new UsageException("認証情報なし");
