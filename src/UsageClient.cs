@@ -57,15 +57,26 @@ public sealed class OAuthUsageSource : IUsageSource
         }
     }
 
+    public const string CredentialsFile = ".credentials.json";
+
+    /// <summary>Claude Code の認証ファイルがあるフォルダー。</summary>
+    public static string CredentialsDirectory
+    {
+        get
+        {
+            var dir = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
+            return string.IsNullOrWhiteSpace(dir)
+                ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude")
+                : dir;
+        }
+    }
+
     static string ReadToken()
     {
-        var dir = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
-        if (string.IsNullOrWhiteSpace(dir))
-            dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude");
         try
         {
             // Claude Code の書き換えを妨げない共有モードで開く。
-            using var stream = new FileStream(Path.Combine(dir, ".credentials.json"), FileMode.Open,
+            using var stream = new FileStream(Path.Combine(CredentialsDirectory, CredentialsFile), FileMode.Open,
                 FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             using var doc = JsonDocument.Parse(stream);
             var oauth = doc.RootElement.GetProperty("claudeAiOauth");

@@ -19,13 +19,15 @@ sealed class TrayContext : ApplicationContext
 {
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     const string RunName = "ClaudeUsageBar";
-    static readonly TimeSpan Interval = TimeSpan.FromMinutes(5), ManualGap = TimeSpan.FromSeconds(30);
+    static readonly TimeSpan Interval = TimeSpan.FromMinutes(5), ManualGap = TimeSpan.FromSeconds(30),
+        AfterCredentialChange = TimeSpan.FromSeconds(3);
 
     readonly IUsageSource source;
     readonly AppState state = AppState.Load();
     readonly WidgetForm widget;
     readonly NotifyIcon tray;
     readonly System.Windows.Forms.Timer timer = new() { Interval = 100 };
+    readonly FileSystemWatcher? watcher;
     DateTimeOffset nextDue = DateTimeOffset.MinValue, lastTry = DateTimeOffset.MinValue,
         blockedUntil = DateTimeOffset.MinValue;
     bool busy, failed;
@@ -80,12 +82,49 @@ sealed class TrayContext : ApplicationContext
         // 経過判定を実時刻で行い、スリープ復帰後もすぐ更新する。
         timer.Tick += async (_, _) =>
         {
-            timer.Interval = 15000;
+            var now = DateTimeOffset.UtcNow;
+            // 取り直しの予定が近いときだけ細かく確かめ、普段は15秒ごとにする。
+            timer.Interval = nextDue - now < TimeSpan.FromSeconds(15) && nextDue > now ? 1000 : 15000;
             widget.Invalidate();
-            if (DateTimeOffset.UtcNow >= nextDue) await RefreshAsync();
+            if (now >= nextDue) await RefreshAsync();
         };
         timer.Start();
         if (state.Visible) widget.Show();
+        watcher = WatchCredentials();
+    }
+
+    // Claude Code がトークンを更新したら、失敗中の表示を待たずに取り直す（中身は読まず、変更の通知だけを使う）。
+    FileSystemWatcher? WatchCredentials()
+    {
+        try
+        {
+            var w = new FileSystemWatcher(OAuthUsageSource.CredentialsDirectory, OAuthUsageSource.CredentialsFile)
+            {
+                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.Size,
+                SynchronizingObject = widget
+            };
+            FileSystemEventHandler onChange = (_, _) => CredentialsChanged();
+            w.Changed += onChange;
+            w.Created += onChange;
+            w.Renamed += (_, _) => CredentialsChanged();
+            w.EnableRaisingEvents = true;
+            return w;
+        }
+        catch (Exception e) when (e is ArgumentException or IOException or PlatformNotSupportedException)
+        {
+            return null; // フォルダーが無いときなどは、通常の5分ごとの更新だけにする。
+        }
+    }
+
+    void CredentialsChanged()
+    {
+        if (!failed) return;
+        // 書き込みが続けて起きても1回にまとめ、手動更新と同じ30秒の間隔は守る。
+        var soon = DateTimeOffset.UtcNow + AfterCredentialChange;
+        var allowed = lastTry + ManualGap;
+        var due = soon > allowed ? soon : allowed;
+        if (due < nextDue) nextDue = due;
+        timer.Interval = 1000;
     }
 
     async Task RefreshAsync()
@@ -106,7 +145,9 @@ sealed class TrayContext : ApplicationContext
         {
             var known = e as UsageException;
             if (known?.RetryAfter is { } wait) nextDue = blockedUntil = DateTimeOffset.UtcNow + wait;
-            widget.SetStatus(true, known?.Message ?? "内部エラー");
+            var reason = known?.Message ?? "内部エラー";
+            if (reason == "トークン期限切れ") reason += "（Claude Code を起動すると直ります）";
+            widget.SetStatus(true, reason);
             UpdateTray(true);
         }
         finally { busy = false; }
@@ -168,6 +209,7 @@ sealed class TrayContext : ApplicationContext
     protected override void ExitThreadCore()
     {
         timer.Dispose();
+        watcher?.Dispose();
         tray.Visible = false;
         tray.Dispose();
         widget.Dispose();
