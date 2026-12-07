@@ -188,8 +188,9 @@ sealed class TrayContext : ApplicationContext
                     RedirectStandardError = true,
                     WorkingDirectory = Path.GetDirectoryName(exe)!
                 };
-                info.ArgumentList.Add("auth");
-                info.ArgumentList.Add("status");
+                // auth status ではトークンが更新されない。mcp list は更新される（2026-12-08 確認）。
+                info.ArgumentList.Add("mcp");
+                info.ArgumentList.Add("list");
                 using var p = Process.Start(info);
                 if (p is null) return;
                 p.StandardInput.Close();
