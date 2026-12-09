@@ -8,10 +8,11 @@ Claude のプラン使用量をタスクバー上に表示する Windows 常駐�
 - .NET 8 WinForms、追加ライブラリなし、ランタイム別の単一 exe
 - 設定の保存先は `%APPDATA%\ClaudeUsageBar\state.json`
 - GitHub：mickey-miki/ClaudeUsageBar（**公開**）
-- 期限切れ時の更新（オプトイン）は `claude mcp list` を使う。`auth status` では更新されない（2026-12-08 試験で確認）
+- 期限切れ時の更新（オプトイン）は `claude mcp list` を使う。`auth status` では更新されない。Claude Desktop だけの状態でアプリから更新されることも確認（2026-12-08）
 
 ## ビルド
 - 起動中は上書きできないので、先にアプリを終了する：`dotnet publish src -c Release -o publish`
+- VS Code の中で失敗する（C# Dev Kit の MSB4062）ときは、環境変数 `CustomAfterMicrosoftCommonTargets` と `CustomAfterMicrosoftCommonCrossTargetingTargets` を外して実行する
 
 ## 守ること
 - トークンは使用量の取得以外に使わず、更新もしない。決まったエンドポイント以外に送らない
